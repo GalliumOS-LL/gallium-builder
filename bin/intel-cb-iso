@@ -1,0 +1,41 @@
+#!/usr/bin/env bash
+
+cat << EOF
+
+==============================================================================
+                    BUILD INTEL CHROMEBOOK INSTALLER ISO
+==============================================================================
+EOF
+
+. "${GALL_REPO}/bin/helpers/common.sh"
+. "${GALL_REPO}/bin/helpers/chroot.sh"
+. "${GALL_REPO}/bin/helpers/iso.sh"
+
+cleanup() {
+    trap - ERR
+    chroot_unmount "${CHROOT_MOUNT}"
+    sudo qemu-nbd --disconnect ${USE_DEVICE}
+    sudo rm -rf "${WORK_DIR}"
+}
+
+OUTPUT_IMAGE="${GALL_BUILD}/galliumos-${GALL_VERSION}-intel-cb.iso"
+WORK_DIR="${OUTPUT_IMAGE}.work"
+CHROOT_MOUNT="${WORK_DIR}/chroot"
+IMAGE_DIR="${WORK_DIR}/image"
+
+USE_DEVICE=/dev/nbd0
+GALL_MANUAL_CLEANUP=1
+
+gall_disconnect_device() {
+    sudo qemu-nbd --disconnect ${USE_DEVICE}
+}
+
+mkdir -pv "${CHROOT_MOUNT}"
+sudo qemu-nbd --connect=${USE_DEVICE} "${GALL_BUILD}/galliumos-${GALL_VERSION}-intel-cb.qcow2"
+sleep 2
+
+sudo mount -v ${USE_DEVICE}p2 "${CHROOT_MOUNT}"
+
+create_iso
+
+cleanup

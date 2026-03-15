@@ -1,0 +1,54 @@
+#!/usr/bin/env bash
+
+cat << EOF
+
+==============================================================================
+                       BASE FOR AMD64 BOOTABLE ISOS
+==============================================================================
+EOF
+
+. "${GALL_REPO}/bin/helpers/common.sh"
+
+OUTPUT_IMAGE="${GALL_BUILD}/galliumos-${GALL_VERSION}-installer.qcow2"
+CHROOT_MOUNT="${OUTPUT_IMAGE}.work"
+
+USE_DEVICE=/dev/nbd0
+
+gall_disconnect_device() {
+    sudo qemu-nbd --disconnect ${USE_DEVICE}
+}
+
+qemu-img create -F qcow2 -f qcow2 -b "${GALL_BUILD}/galliumos-${GALL_VERSION}-base.qcow2" "${OUTPUT_IMAGE}"
+
+sudo qemu-nbd --connect=${USE_DEVICE} "${OUTPUT_IMAGE}"
+sleep 2
+
+. "${GALL_REPO}/bin/helpers/chroot.sh"
+chroot_prepare_efi /dev/nbd0 "${CHROOT_MOUNT}"
+chroot_apt_update "${CHROOT_MOUNT}"
+
+chroot_apt_install "${CHROOT_MOUNT}" grub-common \
+    grub-gfxpayload-lists \
+    grub-pc \
+    grub-pc-bin \
+    grub2-common \
+    grub-efi-amd64-signed \
+    shim-signed \
+    mtools \
+    unzip \
+    binutils \
+    casper \
+    discover \
+    laptop-detect \
+    os-prober 
+
+chroot_apt_install "${CHROOT_MOUNT}" \
+    ubiquity \
+    ubiquity-casper \
+    ubiquity-frontend-gtk \
+    ubiquity-slideshow-ubuntu \
+    ubiquity-ubuntu-artwork
+
+chroot_apt_install "${CHROOT_MOUNT}" plymouth-theme-galliumos-logo
+
+cleanup

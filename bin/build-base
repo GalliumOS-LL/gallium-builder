@@ -1,0 +1,143 @@
+#!/usr/bin/env bash
+
+cat << EOF
+
+==============================================================================
+                        BUILD GALLIUMOS BASE IMAGE
+==============================================================================
+EOF
+
+. "${GALL_REPO}/bin/helpers/common.sh"
+
+BUILD_BASE="${GALL_BUILD}/gallium-base"
+OUTPUT_IMAGE="${GALL_BUILD}/galliumos-${GALL_VERSION}-base.qcow2"
+CHROOT_MOUNT="${OUTPUT_IMAGE}.work"
+
+USE_DEVICE=/dev/nbd0
+
+gall_disconnect_device() {
+    sudo qemu-nbd --disconnect /dev/nbd0
+}
+
+#
+# Create a 16gb qcow2 image for our "base" system
+#
+qemu-img create -f qcow2 "${OUTPUT_IMAGE}" 16G
+
+sudo qemu-nbd --connect=${USE_DEVICE} "${OUTPUT_IMAGE}"
+sleep 2
+
+. "${GALL_REPO}/bin/helpers/efi-gpt.sh"
+prepare_efi_device ${USE_DEVICE}
+
+mkdir -pv "${CHROOT_MOUNT}"
+
+. "${GALL_REPO}/bin/helpers/chroot.sh"
+chroot_mount_efi ${USE_DEVICE} "${CHROOT_MOUNT}"
+
+#
+# Bootstrap system
+#
+if [ ! -d "${CHROOT_MOUNT}/bin" ]; then
+  sudo debootstrap --components=main,restricted,universe,multiverse,non-free-firmware \
+    --exclude cloud-init,ubuntu-advantage-tools,ubuntu-pro-client \
+    ${GALL_APT_COMP} "${CHROOT_MOUNT}" http://ca.archive.ubuntu.com/ubuntu/
+fi
+
+#
+# Ubuntu Sources
+#
+cat << EOF | sudo tee "${CHROOT_MOUNT}/etc/apt/sources.list"
+deb http://ca.archive.ubuntu.com/ubuntu/ noble main restricted universe multiverse
+deb http://ca.archive.ubuntu.com/ubuntu/ noble-updates main restricted universe multiverse
+deb http://security.ubuntu.com/ubuntu noble-security main restricted universe multiverse
+deb http://ca.archive.ubuntu.com/ubuntu/ noble-backports main restricted universe multiverse
+EOF
+
+#
+# HTI GPG Key
+#
+if [ ! -f "${CHROOT_MOUNT}/usr/share/keyrings/gallium.gpg" ]; then
+    echo "Retrieve Gallium apt key"
+    sudo curl ${GALL_APT_KEY} -o "${CHROOT_MOUNT}/usr/share/keyrings/gallium.gpg"
+else
+    echo "Have Gallium apt GPG key"
+fi
+
+#
+# Gallium repo
+#
+cat << EOF | sudo tee "${CHROOT_MOUNT}/etc/apt/sources.list.d/gallium.sources"
+Types: deb
+URIs: ${GALL_APT}
+Suites: ${GALL_APT_DIST}
+Components: ${GALL_APT_COMP} 
+Signed-By: /usr/share/keyrings/gallium.gpg
+EOF
+
+if [ -f "${GALL_REPO}/priv/custom-ca.crt" ]; then
+    if [ ! -f "${CHROOT_MOUNT}/usr/local/share/ca-certificates/custom-ca.crt" ]; then
+        sudo cp -v "${GALL_REPO}/priv/custom-ca.crt" "${CHROOT_MOUNT}/usr/local/share/ca-certificates/custom-ca.crt"
+    else
+        echo "Already have custom CA"
+    fi
+fi
+
+#
+# Mozilla GPG key
+#
+if [ ! -f "${CHROOT_MOUNT}/usr/share/keyrings/mozilla.gpg.asc" ]; then
+    echo "Retrieve Mozilla GPG key"
+    sudo curl https://packages.mozilla.org/apt/repo-signing-key.gpg -o "${CHROOT_MOUNT}/usr/share/keyrings/mozilla.gpg.asc"
+else
+    echo "Have Mozilla GPG key"
+fi
+
+#
+# Mozilla APT repo
+#
+cat << EOF | sudo tee "${CHROOT_MOUNT}/etc/apt/sources.list.d/mozilla.sources"
+Types: deb
+URIs: https://packages.mozilla.org/apt
+Suites: mozilla
+Components: main
+Signed-By: /usr/share/keyrings/mozilla.gpg.asc
+EOF
+
+#
+# Prefer Mozilla repo
+#
+echo '
+Package: *
+Pin: origin packages.mozilla.org
+Pin-Priority: 1000
+' | sudo tee "${CHROOT_MOUNT}/etc/apt/preferences.d/mozilla"
+
+#
+# /etc/hosts
+#
+echo "127.0.0.1 galliumos localhost" | sudo tee "${CHROOT_MOUNT}/etc/hosts"
+echo "galliumos" | sudo tee "${CHROOT_MOUNT}/etc/hostname"
+
+chroot_prepare "${CHROOT_MOUNT}"
+
+#
+# Install base galliumos package
+#
+cat << EOF | sudo chroot "${CHROOT_MOUNT}"
+set -e
+export HOME=/root
+export DEBIAN_FRONTEND=noninteractive
+update-ca-certificates
+apt update && apt upgrade -y
+echo 'ttf-mscorefonts-installer msttcorefonts/accepted-mscorefonts-eula select true' | debconf-set-selections
+apt-get install --no-install-recommends -y -o Dpkg::Options::="--force-confnew" galliumos
+apt clean
+dd if=/dev/zero of=/bigfile bs=1M || true
+rm -vf /bigfile
+EOF
+sudo sync ${CHROOT_MOUNT}
+
+cleanup
+
+shrink_image "${OUTPUT_IMAGE}"
